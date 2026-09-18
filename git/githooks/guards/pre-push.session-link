@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+#
+# pre-push.00-claude-session-guard
+#
+# Second-line net: refuse to PUSH when any outgoing commit message carries an
+# agent session-link trailer (Claude-Session: / claude.ai/code/session_).
+#
+# The commit-msg guard stops these at commit time, but it can be bypassed
+# (`git commit --no-verify`), and amends / cherry-picks / pre-existing commits
+# can still carry one. This catches them at the moment they would be SHARED --
+# the point that actually matters when a remote is read by collaborators.
+#
+# git invokes:  pre-push <remote-name> <remote-url>
+# and feeds ref updates on stdin:  <local ref> <local sha> <remote ref> <remote sha>
+#
+# Bypass (discouraged): git push --no-verify
+
+set -uo pipefail
+
+pattern='claude-session:|claude\.ai/code/session_'
+zero='0000000000000000000000000000000000000000'
+
+bad=""
+while read -r _localref localsha _remoteref remotesha; do
+  [ "$localsha" = "$zero" ] && continue                       # deleting a ref
+  if [ "$remotesha" = "$zero" ]; then
+    mapfile -t commits < <(git rev-list "$localsha" --not --remotes)   # new branch
+  else
+    mapfile -t commits < <(git rev-list "${remotesha}..${localsha}")
+  fi
+  for c in "${commits[@]}"; do
+    [ -n "$c" ] || continue
+    if git log -1 --format='%B' "$c" | grep -Eiq "$pattern"; then
+      bad="$bad $c"
+    fi
+  done
+done
+
+[ -z "$bad" ] && exit 0
+
+R=$'\033[0;31m'; G=$'\033[0;32m'; Y=$'\033[0;33m'
+C=$'\033[0;36m'; W=$'\033[1;37m'; DIM=$'\033[0;90m'; N=$'\033[0m'
+BAR="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+cat >&2 <<EOF
+
+${R}${BAR}${N}
+${R}PUSH BLOCKED:${N} ${W}outgoing commits contain a private agent session link${N}
+${R}${BAR}${N}
+
+The commit(s) below embed a URL to a ${W}private Claude Code conversation${N}.
+Pushing shares them with everyone who can read this remote:
+
+$(for c in $bad; do printf '  %s %s\n' "${C}$(git rev-parse --short "$c")${N}" "$(git log -1 --format='%s' "$c")"; done)
+
+${G}── how to fix ──${N}
+  Reword the message(s) to drop the session-link line, then push again:
+    ${W}git rebase -i <base>${N}   ${DIM}# mark each commit 'reword', delete the Claude-Session line${N}
+
+${DIM}── escape hatch (discouraged) ──${N}
+  ${Y}git push --no-verify${N}      ${DIM}# share the session link anyway${N}
+${R}${BAR}${N}
+EOF
+exit 1

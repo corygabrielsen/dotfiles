@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+#
+# commit-msg.00-claude-session-guard
+#
+# BLOCK commits whose message carries an agent "session link" trailer, e.g.:
+#
+#     Claude-Session: https://claude.ai/code/session_XXXXXXXXXXXXXXXXXXXXXXXX
+#
+# Such a line embeds a URL to a PRIVATE Claude Code conversation into git
+# history (and any public remote you push to) -- a privacy / information-
+# disclosure leak.
+#
+# The trailer is injected by the agent harness, not chosen per commit, and is
+# NOT removed by `attribution.commit` settings (claude-code issues #41873,
+# #66504, #65657). A git hook is the only reliable enforcement point.
+#
+#   Default       REJECT the commit with an explanatory message, so the agent
+#                 (or human) sees the violation and re-commits clean.
+#   Opt-in strip  GIT_CLAUDE_SESSION_GUARD=strip  -> remove the line and allow.
+#
+# Invoked via the `commit-msg` hook-chain; $1 = path to the commit message file.
+
+set -uo pipefail
+
+msg_file="${1:-}"
+[ -n "$msg_file" ] && [ -f "$msg_file" ] || exit 0
+
+# Case-insensitive: the trailer key itself, or any claude.ai session URL.
+pattern='claude-session:|claude\.ai/code/session_'
+
+grep -Eiq "$pattern" "$msg_file" || exit 0   # clean message -> nothing to do
+
+# ── strip mode (opt-in) ──────────────────────────────────────────────────────
+if [ "${GIT_CLAUDE_SESSION_GUARD:-reject}" = "strip" ]; then
+  Y=$'\033[0;33m'; N=$'\033[0m'
+  tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
+  awk '
+    tolower($0) ~ /claude-session:/            { next }
+    tolower($0) ~ /claude\.ai\/code\/session_/ { next }
+    { line[++n] = $0 }
+    END { while (n > 0 && line[n] ~ /^[ \t]*$/) n--; for (i = 1; i <= n; i++) print line[i] }
+  ' "$msg_file" > "$tmp"
+  cat "$tmp" > "$msg_file"
+  echo "${Y}! commit-msg: stripped agent session-link trailer (GIT_CLAUDE_SESSION_GUARD=strip).${N}" >&2
+  exit 0
+fi
+
+# ── reject mode (default) ────────────────────────────────────────────────────
+R=$'\033[0;31m'; G=$'\033[0;32m'; Y=$'\033[0;33m'
+C=$'\033[0;36m'; W=$'\033[1;37m'; DIM=$'\033[0;90m'; N=$'\033[0m'
+BAR="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+offending="$(grep -Ein "$pattern" "$msg_file")"
+
+cat >&2 <<EOF
+
+${R}${BAR}${N}
+${R}BLOCKED:${N} ${W}commit message contains a private agent session link${N}
+${R}${BAR}${N}
+
+This machine bans agent "session link" trailers in commit messages. The line
+below would leak a URL to a ${W}private Claude Code conversation${N} into git history
+${DIM}(and any public remote you push to)${N}:
+
+$(echo "$offending" | sed "s/^/  ${C}/; s/\$/${N}/")
+
+${DIM}── why ──${N}
+  The ${W}Claude-Session:${N} / ${W}claude.ai/code/session_${N} trailer is injected by the
+  agent harness and is ${W}not${N} removed by attribution.commit settings, so it has
+  to be stopped at the git layer.
+
+${G}── how to fix ──${N}
+  ${W}Re-commit without the session-link trailer.${N} Do not add Claude-Session,
+  conversation URLs, or other session identifiers to commit messages here.
+
+${DIM}── escape hatches (discouraged) ──${N}
+  ${Y}GIT_CLAUDE_SESSION_GUARD=strip git commit ...${N}  ${DIM}# auto-remove instead of block${N}
+  ${Y}git commit --no-verify ...${N}                     ${DIM}# bypass all hooks${N}
+${R}${BAR}${N}
+EOF
+
+exit 1

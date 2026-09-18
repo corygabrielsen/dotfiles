@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+#
+# The one git hook dispatcher on this machine. git reaches exactly this file,
+# under each hook-type name, through core.hooksPath.
+#
+# Two layers, one edge, pointing down:
+#
+#   this dispatcher   machine-wide guards. The set is DECLARED below per hook
+#                     type, by id. Nothing globs sibling files, so a second name
+#                     for one guard is unrepresentable and a stray file dropped
+#                     here by another installer is never executed.
+#   the repo's hook   pre-commit.com, husky, whatever the repo runs. Invoked
+#                     once, explicitly, after the guards pass. No edge leads
+#                     back up, so no cycle is expressible.
+#
+# A declared guard that is absent or non-executable is a FAILURE. "No guard ran"
+# and "every guard passed" must never be the same observable.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+type=$(basename "$0")
+here=$(cd "$(dirname "$0")" && pwd)
+
+# Declared guard sets, by id.
+guards=()
+case "$type" in
+  commit-msg) guards=(session-link) ;;
+  pre-commit) guards=(gpg) ;;
+  pre-push)   guards=(session-link) ;;
+esac
+
+# Only these hook types are handed data on stdin. A pipe reads once, so it is
+# captured and replayed to every guard and to the repo hook.
+case "$type" in
+  pre-push|pre-receive|post-rewrite) reads_stdin=yes ;;
+  *)                                 reads_stdin=no  ;;
+esac
+
+stdin_file=
+# Must end in success: bash adopts an EXIT trap's final status as the script's,
+# so a trap ending in a false test silently fails an otherwise-passing hook.
+cleanup() {
+  if [ -n "$stdin_file" ]; then rm -f -- "$stdin_file"; fi
+  return 0
+}
+trap cleanup EXIT
+if [ "$reads_stdin" = yes ]; then
+  stdin_file=$(mktemp)
+  cat > "$stdin_file"
+fi
+
+run() {
+  if [ -n "$stdin_file" ]; then "$@" < "$stdin_file"; else "$@"; fi
+}
+
+for id in ${guards[@]+"${guards[@]}"}; do
+  guard="$here/guards/$type.$id"
+  if [ ! -x "$guard" ]; then
+    printf '%s: declared guard "%s" is missing or not executable:\n  %s\n' \
+      "$type" "$id" "$guard" >&2
+    printf 'refusing to run unguarded.\n' >&2
+    exit 1
+  fi
+  run "$guard" "$@"
+done
+
+# core.hooksPath makes `--git-path hooks` resolve to THIS directory, so the
+# repo's own hooks are addressed through the git dir instead -- the COMMON one,
+# because a worktree's own git dir holds no hooks.
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
+repo_hook="$common/hooks/$type"
+[ -x "$repo_hook" ] || exit 0
+
+# hook-chain is this dispatcher's predecessor; it composes by globbing its own
+# siblings, so delegating into it would run the guards above a second time.
+case "$(readlink -f -- "$repo_hook")" in
+  */hook-chain) exit 0 ;;
+esac
+
+run "$repo_hook" "$@"
