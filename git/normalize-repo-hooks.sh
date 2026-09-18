@@ -27,7 +27,9 @@ moved=0; restored=0; dirs=0
 while IFS= read -r repo; do
   gd=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
   H="$gd/hooks"; [ -d "$H" ] || continue
-  case "$(git -C "$repo" config --get core.hooksPath || true)" in ?*) continue;; esac
+  # --local, never the effective value: once the global dispatcher is configured,
+  # every repo reports a core.hooksPath and an effective read skips them all.
+  case "$(git -C "$repo" config --local --get core.hooksPath || true)" in ?*) continue;; esac
   seen_dir=no
   for T in commit-msg pre-commit pre-push post-commit; do
     have=no
