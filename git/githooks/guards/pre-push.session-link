@@ -24,16 +24,19 @@ bad=""
 while read -r _localref localsha _remoteref remotesha; do
   [ "$localsha" = "$zero" ] && continue                       # deleting a ref
   if [ "$remotesha" = "$zero" ]; then
-    mapfile -t commits < <(git rev-list "$localsha" --not --remotes)   # new branch
+    range=("$localsha" --not --remotes)                       # new branch
   else
-    mapfile -t commits < <(git rev-list "${remotesha}..${localsha}")
+    range=("${remotesha}..${localsha}")
   fi
-  for c in "${commits[@]}"; do
+  # A plain read loop, not `mapfile`: macOS ships bash 3.2, which has no
+  # mapfile, and there the guard would fail open with every commit unscanned.
+  # `<&3` keeps the ref list on stdin for the outer loop.
+  while read -r c <&3; do
     [ -n "$c" ] || continue
     if git log -1 --format='%B' "$c" | grep -Eiq "$pattern"; then
       bad="$bad $c"
     fi
-  done
+  done 3< <(git rev-list "${range[@]}")
 done
 
 [ -z "$bad" ] && exit 0

@@ -75,8 +75,12 @@ repo_hook="$common/hooks/$type"
 
 # hook-chain is this dispatcher's predecessor; it composes by globbing its own
 # siblings, so delegating into it would run the guards above a second time.
-case "$(readlink -f -- "$repo_hook")" in
-  */hook-chain) exit 0 ;;
-esac
+# One level of plain `readlink`, not `readlink -f`: BSD readlink before macOS
+# 12.3 has no -f. The chain's slots were direct symlinks, so one level decides.
+if [ -L "$repo_hook" ]; then
+  case "$(readlink "$repo_hook")" in
+    hook-chain|*/hook-chain) exit 0 ;;
+  esac
+fi
 
 run "$repo_hook" "$@"
